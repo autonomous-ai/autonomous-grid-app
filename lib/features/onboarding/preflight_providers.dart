@@ -24,8 +24,13 @@ final preflightProvider = FutureProvider<PreflightReport>((ref) async {
   // network state into `~/.grid` so the app opens in sync. Best-effort and off
   // the critical path — refresh the session list once it lands. If the CLI
   // reports the session is gone, flag it so the app prompts a re-login instead
-  // of silently failing every later command.
-  if (report.canProceed && service != null) {
+  // of silently failing every later command. Signed out, there is nothing to
+  // pull: `grid sync` fails with "not signed in", reads as an expired session,
+  // and `onExpired` runs it a second time — two ERROR lines per launch for a
+  // state the login screen already handles. `read`, not `watch`: signing in
+  // must not re-run preflight and flash the splash.
+  final signedIn = ref.read(sessionProvider).isLoggedIn;
+  if (report.canProceed && service != null && signedIn) {
     unawaited(
       service.run(['sync']).then((result) {
         if (disposed) return;
