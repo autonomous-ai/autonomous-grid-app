@@ -88,6 +88,13 @@ class AgentQuestions extends Notifier<Map<String, List<AgentQuestion>>> {
     return true;
   }
 
+  /// Whether the turn in [chatId] is held until its question is answered.
+  ///
+  /// Read alongside [state], not instead of it: every [ask] that adds a
+  /// resolver also replaces the questions, so a widget watching them rebuilds
+  /// in time to read this.
+  bool isBlocking(String chatId) => _resolvers.containsKey(chatId);
+
   /// Nothing is outstanding in [chatId] any more — it was answered, waved away,
   /// or a new turn went out and overtook it.
   void clear(String chatId) {

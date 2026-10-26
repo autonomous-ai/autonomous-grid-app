@@ -38,6 +38,10 @@ class _AgentQuestionsCardState extends ConsumerState<AgentQuestionsCard> {
     ref.listen(openChatQuestionsProvider, (_, _) => setState(_picks.clear));
     final questions = ref.watch(openChatQuestionsProvider);
     if (questions.isEmpty) return const SizedBox.shrink();
+    final chatId = ref.watch(agentChatScopeProvider);
+    final blocking =
+        chatId != null &&
+        ref.read(agentQuestionsProvider.notifier).isBlocking(chatId);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -53,7 +57,7 @@ class _AgentQuestionsCardState extends ConsumerState<AgentQuestionsCard> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _CardHeader(onDismiss: _dismiss),
-          const _DidNotWaitLine(),
+          _TurnStatusLine(blocking: blocking),
           // Bounded: four questions with four explained options apiece is a
           // screenful, and this sits on top of the conversation the user is
           // reading.
@@ -166,14 +170,18 @@ class _CardHeader extends StatelessWidget {
   }
 }
 
-/// Why the assistant is holding its answer until the question is answered.
+/// What the running turn is doing while its question is open.
 ///
-/// Since Claude Code 2.1.309 the `AskUserQuestion` tool is a permission gate:
-/// the turn is blocked on the pick, and the model doesn't go on until it hears
-/// back. Saying so is the difference between an assistant that looks like it
-/// stalled and one the user understands is waiting on them.
-class _DidNotWaitLine extends ConsumerWidget {
-  const _DidNotWaitLine();
+/// Since Claude Code 2.1.309 the `AskUserQuestion` tool is a permission gate
+/// and the turn holds until the pick ([blocking]). An older CLI answers the
+/// call itself and carries on, so the pick can only go as the next message.
+/// Each case gets its own sentence — claiming it waits when it didn't is the
+/// very bug this card exists to fix. Shown only while a turn is running, so a
+/// settled chat isn't told about a race that is over.
+class _TurnStatusLine extends ConsumerWidget {
+  const _TurnStatusLine({required this.blocking});
+
+  final bool blocking;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -183,7 +191,11 @@ class _DidNotWaitLine extends ConsumerWidget {
     return Padding(
       padding: const EdgeInsets.only(left: 27, right: 8, bottom: 2),
       child: Text(
-        "It's waiting on your answer — it carries on the moment you decide.",
+        blocking
+            ? "It's waiting on your answer — it carries on the moment you "
+                  'decide.'
+            : 'It carried on while you decide — your answer goes as the next '
+                  'message.',
         style: TextStyle(fontSize: 11.5, color: AppPalette.textFaint),
       ),
     );

@@ -121,4 +121,20 @@ void main() {
       expect(questions.single.header, 'Model');
     },
   );
+
+  test('the card can tell a held turn from one that already carried on, so '
+      'it never claims the agent is waiting when it is not', () {
+    final controller = _container().read(agentQuestionsProvider.notifier);
+
+    controller.ask(_chat, const [_question]);
+    expect(controller.isBlocking(_chat), isFalse);
+
+    controller.ask(_chat, const [
+      _question,
+    ], respond: (_, {bool declined = false}) {});
+    expect(controller.isBlocking(_chat), isTrue);
+
+    controller.answer(_chat, 'Frequency: Daily');
+    expect(controller.isBlocking(_chat), isFalse);
+  });
 }
