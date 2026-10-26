@@ -579,12 +579,28 @@ class ClaudeChatSender implements ChatSender {
             runs.upsertStep(chat, activity, answer: settledText);
           case ClaudePlanEvent(:final entries):
             runs.setPlan(chat, entries);
-          // Put to the user over the composer. The turn does not wait for it —
-          // the CLI already answered the call itself (see [ClaudeQuestionsEvent])
-          // — so this races the rest of the turn on purpose: the answer goes
-          // back as the next message, whenever they get to it.
-          case ClaudeQuestionsEvent(:final questions):
-            _ref.read(agentQuestionsProvider.notifier).ask(chat, questions);
+          // The assistant stopped to ask something, and the turn is blocked on
+          // the answer — since Claude Code 2.1.309 `AskUserQuestion` is a
+          // permission gate, not a call the CLI answers itself. Put it to the
+          // user; their pick is delivered back on the gate by [respond], which
+          // answers the exact request the turn is held on. If the question is
+          // *not* gated (an older build), [respond] is null and the answer goes
+          // back as the next message as before.
+          case ClaudeQuestionsEvent(:final questions, requestId: final askId):
+            _ref
+                .read(agentQuestionsProvider.notifier)
+                .ask(
+                  chat,
+                  questions,
+                  respond: askId == null
+                      ? null
+                      : (message, {bool declined = false}) =>
+                            run.answerQuestions(
+                              askId,
+                              message,
+                              declined: declined,
+                            ),
+                );
           case ClaudeFileWriteStarted(:final path):
             workedAtAll = true;
             before[path] = readTextFileNow(path);
@@ -648,8 +664,11 @@ class ClaudeChatSender implements ChatSender {
         await run.done;
         settled = true;
         // The turn is over: a card left pinned would be a button that answers
-        // nobody, and a message typed from here belongs to the next turn.
+        // nobody, and a message typed from here belongs to the next turn. An
+        // outstanding question gate goes too — the turn answered it, failed it,
+        // or was stopped, and there is nobody left to deliver a pick to.
         _ref.read(agentPermissionsProvider.notifier).clear(chat);
+        _ref.read(agentQuestionsProvider.notifier).clear(chat);
         steering.withdraw(chat);
         final reply = answer.toString().trim();
         final plan = _ref.read(agentRunProvider(chat)).plan;
@@ -702,6 +721,7 @@ class ClaudeChatSender implements ChatSender {
     updates.onCancel = () async {
       await events.cancel();
       _ref.read(agentPermissionsProvider.notifier).clear(chat);
+      _ref.read(agentQuestionsProvider.notifier).clear(chat);
       steering.withdraw(chat);
       if (settled) return;
       run.kill();

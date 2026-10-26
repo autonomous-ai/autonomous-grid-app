@@ -1,5 +1,6 @@
 import '../mcp/grid_browser_tool_permission.dart';
 import 'agent_event.dart';
+import 'agent_question.dart';
 import 'claude_tools.dart';
 
 /// What `--permission-prompt-tool` is given so Claude Code asks *this app*
@@ -196,6 +197,18 @@ AgentPermissionKind claudeToolPermissionKind(String tool) {
 /// Claude Code's shell tool — the one call that runs anything on this computer.
 const String kClaudeShellTool = 'Bash';
 
+/// Claude Code's in-turn question tool — usually a permission gate on 2.1.309+.
+///
+/// Not a permission to decide: it is a question to put to the user, and the
+/// turn waits on it. Routed to [parseAgentQuestions] rather than the
+/// permission policy, so the composer's mode can never pick for the user.
+const String kClaudeAskUserTool = 'AskUserQuestion';
+
+/// What a blocked question is told when it cannot be answered — the same words
+/// the CLI itself uses when nobody is there to pick (see `claudeToolRefusal`'s
+/// pattern): the model carries on rather than waiting on a dead gate.
+const String kClaudeAskRefused = 'The user declined to answer.';
+
 AgentPermission _command(String id, String tool, Map<Object?, Object?> input) {
   final command = _text(input['command']) ?? '';
   final why = _text(input['description']);
@@ -273,3 +286,24 @@ String claudePermissionGrantKey(AgentPermission request) =>
     };
 
 String? _text(Object? raw) => raw is String && raw.isNotEmpty ? raw : null;
+
+/// A blocked `can_use_tool` for the question tool, read as the questions to put
+/// to the user — or null when the line isn't one, or carries no answerable
+/// question.
+///
+/// Gives the user a question, not a permission: `AskUserQuestion` is the one
+/// gated call whose answer is a pick, not a yes/no, and handing it to
+/// [decideHermesPermission] would let the composer's mode decide for the user.
+/// [id] and [input] are what the answer is sent back on (see the caller's
+/// `answerQuestions`).
+({String id, List<AgentQuestion> questions, Map<String, Object?> input})?
+claudeAskQuestion(Map<String, dynamic> event) {
+  if (event['type'] != 'control_request') return null;
+  if (claudePermissionTool(event) != kClaudeAskUserTool) return null;
+  final id = event['request_id'];
+  if (id is! String || id.isEmpty) return null;
+  final input = claudePermissionInput(event);
+  final questions = parseAgentQuestions(input['questions']);
+  if (questions.isEmpty) return null;
+  return (id: id, questions: questions, input: input);
+}

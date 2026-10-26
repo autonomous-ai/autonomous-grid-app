@@ -36,6 +36,7 @@ class ClaudeExecRun {
     required this.done,
     required this.kill,
     required this.answerPermission,
+    required this.answerQuestions,
     required this.steer,
   });
 
@@ -48,6 +49,20 @@ class ClaudeExecRun {
   /// calling it twice, or for a request the turn has already moved past, does
   /// nothing.
   final void Function(Object id, String? optionId) answerPermission;
+
+  /// Answer a [ClaudeQuestionsEvent] the turn is blocked on by the [requestId]
+  /// it carried.
+  ///
+  /// The user's pick is delivered as the tool's own result: the turn is gated on
+  /// the `AskUserQuestion` call, and the CLI reads an answer only from the
+  /// request's result — not from a field added to its input, which the tool's
+  /// schema strips (measured 2026-10-23 on 2.1.309: `answer`, `answers` and
+  /// `humanAnswer` all landed as "The user did not answer the questions"). So
+  /// the pick is handed back as the `deny` message the tool_result carries, and
+  /// the model reads it and carries on. [declined] rather than an empty pick:
+  /// waving the question away is a real no, not a blank.
+  final void Function(String requestId, String message, {bool declined})
+  answerQuestions;
 
   /// Hand the running turn something the user typed while it was working.
   ///
@@ -410,6 +425,11 @@ class _ClaudeExecTurn {
   /// (a card clicked as the turn ends) writes nothing.
   final _pending = <Object, Map<String, Object?>>{};
 
+  /// The input of every blocked `AskUserQuestion` still waiting on a pick, by
+  /// the id of the `can_use_tool` request it arrived with. Kept so the answer
+  /// can be delivered on the original input; dropped once answered.
+  final _askPending = <String, Map<String, Object?>>{};
+
   /// The last few stderr lines, to quote back when the process dies before it
   /// says anything useful on stdout.
   final _stderr = <String>[];
@@ -455,6 +475,7 @@ class _ClaudeExecTurn {
       done: _done.future,
       kill: kill,
       answerPermission: answerPermission,
+      answerQuestions: answerQuestions,
       steer: steer,
     );
   }
@@ -539,6 +560,34 @@ class _ClaudeExecTurn {
   bool _readControl(Map<String, dynamic> decoded) {
     final type = decoded['type'];
     if (type is! String || !type.startsWith('control_')) return false;
+
+    // A blocked `AskUserQuestion` is a question to put to the user, not a
+    // permission to decide — and it is the one `can_use_tool` that must never
+    // be auto-answered by the app's permission policy. Under `claude -p` the CLI
+    // used to answer it itself ("The user did not answer the questions"); since
+    // 2.1.309 it is gated, so the turn waits. Handing it to [decideAgentPermission]
+    // would let the composer's mode answer for the user (and, in `full`, approve
+    // it unseen) — the exact "it picked for me" bug. So it goes out as a
+    // [ClaudeQuestionsEvent] and waits for a real pick.
+    if (claudePermissionTool(decoded) == kClaudeAskUserTool) {
+      // Readable: put it to the user and hold the turn on a real pick.
+      if (claudeAskQuestion(decoded) case final asked?) {
+        _askPending[asked.id] = asked.input;
+        _events.add(ClaudeQuestionsEvent(asked.questions, requestId: asked.id));
+      } else {
+        // Nothing answerable to ask about — refuse rather than let the policy
+        // auto-decide, so the model carries on instead of waiting on a dead gate.
+        _send(
+          claudePermissionResponse(
+            requestId: '${decoded['request_id'] ?? ''}',
+            optionId: kRefuseOption,
+            denyMessage: kClaudeAskRefused,
+          ),
+        );
+      }
+      return true;
+    }
+
     final request = parseClaudePermission(decoded, readBefore: readTextFileNow);
     if (request == null) return true;
     final input = claudePermissionInput(decoded);
@@ -591,6 +640,33 @@ class _ClaudeExecTurn {
     );
   }
 
+  /// Answer a blocked `AskUserQuestion` — [message] is what the user chose, or
+  /// the declarative no when they waved it away.
+  ///
+  /// The answer is delivered as the `deny` message of the request, because that
+  /// is the only channel that reaches the model: the `AskUserQuestion` input
+  /// schema strips any field added to `updatedInput` (measured 2026-10-23 on
+  /// 2.1.309 — `answer`, `answers` and `humanAnswer` all landed as "The user
+  /// did not answer the questions"). The tool's result then carries the pick as
+  /// prose the model reads and carries on from. Unknown id (already answered, or
+  /// a turn that has since ended): nothing is waiting, so this says nothing.
+  void answerQuestions(
+    String requestId,
+    String message, {
+    bool declined = false,
+  }) {
+    if (_askPending.remove(requestId) == null) return;
+    _send(
+      claudePermissionResponse(
+        requestId: requestId,
+        optionId: kRefuseOption,
+        denyMessage: declined
+            ? kClaudeAskRefused
+            : 'The user answered: $message',
+      ),
+    );
+  }
+
   /// Put a message in front of the model without stopping the turn — the same
   /// envelope the turn was opened with, on the stdin it is still listening to.
   ///
@@ -622,6 +698,7 @@ class _ClaudeExecTurn {
     if (_inputClosed) return;
     _inputClosed = true;
     _pending.clear();
+    _askPending.clear();
     try {
       _stdin?.close();
     } on StateError {
@@ -716,6 +793,7 @@ class _ClaudeExecTurn {
     _exitGrace?.cancel();
     _reportGrace?.cancel();
     _pending.clear();
+    _askPending.clear();
     if (_done.isCompleted) return;
     _done.complete();
     if (!_events.isClosed) _events.close();

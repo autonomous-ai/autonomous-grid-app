@@ -107,14 +107,35 @@ class ClaudePlanEvent extends ClaudeExecEvent {
 
 /// Claude stopped to ask the user something — its `AskUserQuestion` tool.
 ///
-/// **Not a request the turn waits on.** Under `claude -p` the CLI answers the
-/// call itself ("The user did not answer the questions") and the model carries
-/// on, so this is the app catching a question on its way past: the chat puts it
-/// to the user, and their pick goes back as the next message. Never empty —
-/// a call the parser could make nothing of stays an ordinary tool row.
+/// The turn **is** blocked on this: on Claude Code 2.1.309 and later the tool is
+/// permission-gated (a `can_use_tool` with `requires_user_interaction: true`),
+/// so the CLI stops and waits rather than answering the call itself. The chat
+/// puts [questions] to the user; their pick goes back through
+/// [ClaudeExecRun.answerQuestions], which answers the gate so the turn carries
+/// on. Never empty — a call the parser could make nothing of stays an ordinary
+/// tool row.
+///
+/// [requestId] and [input] are the wire details the answer is sent back on,
+/// held because the user's pick has to reach the exact request the turn is
+/// blocked on.
 class ClaudeQuestionsEvent extends ClaudeExecEvent {
-  const ClaudeQuestionsEvent(this.questions);
+  const ClaudeQuestionsEvent(
+    this.questions, {
+    this.requestId,
+    this.input = const {},
+  });
+
   final List<AgentQuestion> questions;
+
+  /// The id of the `can_use_tool` request the turn is waiting on, or null for a
+  /// question the parser read while the turn was not gate-held (a build that
+  /// stopped gating the tool).
+  final String? requestId;
+
+  /// The original tool input, so the answer can be delivered on it. Kept whole
+  /// rather than re-parsed, because a yes has to echo the CLI's input back — see
+  /// [claudePermissionResponse].
+  final Map<String, Object?> input;
 }
 
 /// Claude is *about* to write [path] — emitted from the tool call, before the

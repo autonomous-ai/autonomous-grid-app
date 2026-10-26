@@ -110,6 +110,13 @@ class _AgentQuestionsCardState extends ConsumerState<AgentQuestionsCard> {
     final answer = answerToQuestions(questions, _picks);
     if (answer.isEmpty) return;
     setState(_picks.clear);
+    final chatId = ref.read(agentChatScopeProvider);
+    final questionsController = ref.read(agentQuestionsProvider.notifier);
+    // A question the turn is blocked on is answered right here — the pick is
+    // delivered on the gate, not as a new message, or the model gets its answer
+    // twice. A question an older build let the CLI answer itself is answered by
+    // the next message, exactly as before.
+    if (chatId != null && questionsController.answer(chatId, answer)) return;
     ref.read(chatSessionsProvider.notifier).answerQuestions(answer);
   }
 
@@ -117,7 +124,12 @@ class _AgentQuestionsCardState extends ConsumerState<AgentQuestionsCard> {
     final chatId = ref.read(agentChatScopeProvider);
     if (chatId == null) return;
     setState(_picks.clear);
-    ref.read(agentQuestionsProvider.notifier).clear(chatId);
+    final questionsController = ref.read(agentQuestionsProvider.notifier);
+    // Waving it away is a real no to a blocked question — the turn stays held
+    // until it is answered. An unanswered not-blocked question is simply cleared.
+    if (!questionsController.answer(chatId, '', declined: true)) {
+      questionsController.clear(chatId);
+    }
   }
 }
 
@@ -154,12 +166,12 @@ class _CardHeader extends StatelessWidget {
   }
 }
 
-/// Why the assistant is still working under a question it hasn't heard back on.
+/// Why the assistant is holding its answer until the question is answered.
 ///
-/// It didn't wait, and it couldn't: the call was answered by the CLI before this
-/// card existed. Saying so is the difference between a turn that looks like it
-/// ignored the user and one they understand — and it only appears while a turn
-/// is actually running, so a settled chat isn't told about a race that is over.
+/// Since Claude Code 2.1.309 the `AskUserQuestion` tool is a permission gate:
+/// the turn is blocked on the pick, and the model doesn't go on until it hears
+/// back. Saying so is the difference between an assistant that looks like it
+/// stalled and one the user understands is waiting on them.
 class _DidNotWaitLine extends ConsumerWidget {
   const _DidNotWaitLine();
 
@@ -171,7 +183,7 @@ class _DidNotWaitLine extends ConsumerWidget {
     return Padding(
       padding: const EdgeInsets.only(left: 27, right: 8, bottom: 2),
       child: Text(
-        "It carried on while you decide — your answer goes as the next message.",
+        "It's waiting on your answer — it carries on the moment you decide.",
         style: TextStyle(fontSize: 11.5, color: AppPalette.textFaint),
       ),
     );

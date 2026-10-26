@@ -1786,6 +1786,69 @@ void main() {
       expect(request.command, contains('title: Q3'));
     });
 
+    test('a blocked AskUserQuestion is read as a question, not a permission — '
+        'the composer\'s mode must never pick for the user', () {
+      final asked = claudeAskQuestion({
+        'type': 'control_request',
+        'request_id': 'q1',
+        'request': {
+          'subtype': 'can_use_tool',
+          'tool_name': 'AskUserQuestion',
+          'input': {
+            'questions': [
+              {
+                'question': 'Which color?',
+                'header': 'Color',
+                'options': [
+                  {'label': 'Red', 'description': 'r'},
+                  {'label': 'Green', 'description': 'g'},
+                ],
+              },
+            ],
+          },
+        },
+      });
+      expect(asked, isNotNull);
+      expect(asked!.id, 'q1');
+      expect(asked.questions.single.header, 'Color');
+      expect(asked.questions.single.options.map((o) => o.label), [
+        'Red',
+        'Green',
+      ]);
+    });
+
+    test('a control line that is not an AskUserQuestion gate yields nothing '
+        'from claudeAskQuestion', () {
+      expect(
+        claudeAskQuestion({
+          'type': 'control_request',
+          'request_id': 'x',
+          'request': {'subtype': 'can_use_tool', 'tool_name': 'Bash'},
+        }),
+        isNull,
+      );
+      expect(
+        claudeAskQuestion({'type': 'control_response', 'request_id': 'i'}),
+        isNull,
+      );
+    });
+
+    test('a blocked question with nothing answerable yields nothing, so the '
+        'caller refuses rather than asking about a blank', () {
+      expect(
+        claudeAskQuestion({
+          'type': 'control_request',
+          'request_id': 'q2',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'AskUserQuestion',
+            'input': {'questions': []},
+          },
+        }),
+        isNull,
+      );
+    });
+
     test('the reply to our own handshake is not a request to answer', () {
       expect(
         parseClaudePermission({
